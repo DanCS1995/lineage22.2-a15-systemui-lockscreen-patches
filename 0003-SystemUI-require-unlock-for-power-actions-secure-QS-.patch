@@ -1,0 +1,149 @@
+From ef4a8de3405f496fcf6b36b785cf73f0cc74d49c Mon Sep 17 00:00:00 2001
+From: DanCS1995 <danielcsouza1995@gmail.com>
+Date: Tue, 20 Jan 2026 01:21:31 -0300
+Subject: [PATCH 3/4] SystemUI: require unlock for power actions + secure QS on
+ keyguard (Lineage 22.2 / A15)
+
+Change-Id: I5c96a2c97620012ebc8212a3a2255f93843c2cd6
+---
+ .../GlobalActionsDialogLite.java              | 90 ++++++++++---------
+ 1 file changed, 48 insertions(+), 42 deletions(-)
+
+diff --git a/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialogLite.java b/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialogLite.java
+index 7630f9f07537..e764606fa8e1 100644
+--- a/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialogLite.java
++++ b/packages/SystemUI/src/com/android/systemui/globalactions/GlobalActionsDialogLite.java
+@@ -522,6 +522,21 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
+         }
+     }
+ 
++    private void runAfterUnlockIfNeeded(@NonNull Runnable action) {
++    // Use the dialog's keyguard flag, but also rely on KeyguardStateController to be safe.
++    final boolean locked = mKeyguardShowing
++            || (mKeyguardStateController != null && mKeyguardStateController.isShowing());
++    if (!locked) {
++        action.run();
++        return;
++    }
++
++    // This will show the bouncer and only run after a successful unlock.
++    // postStartActivityDismissingKeyguard is a convenient "unlock gate" in SystemUI.
++    mActivityStarter.postQSRunnableDismissingKeyguard(action);
++    }
++
++
+     protected boolean isKeyguardShowing() {
+         return mKeyguardShowing;
+     }
+@@ -888,18 +903,15 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
+ 
+         @Override
+         public boolean onLongPress() {
+-            // don't actually trigger the reboot if we are running stability
+-            // tests via monkey
+-            if (ActivityManager.isUserAMonkey()) {
+-                return false;
+-            }
++            if (ActivityManager.isUserAMonkey()) return false;
++
+             mUiEventLogger.log(GlobalActionsEvent.GA_SHUTDOWN_LONG_PRESS);
+-            if (!mUserManager.hasUserRestriction(UserManager.DISALLOW_SAFE_BOOT)) {
+-                mWindowManagerFuncs.reboot(true, null);
+-                return true;
+-            }
+-            return false;
+-        }
++            if (mUserManager.hasUserRestriction(UserManager.DISALLOW_SAFE_BOOT)) return false;
++
++    runAfterUnlockIfNeeded(() -> mWindowManagerFuncs.reboot(true, null));
++    return true;
++}
++
+ 
+         @Override
+         public boolean showDuringKeyguard() {
+@@ -913,15 +925,12 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
+ 
+         @Override
+         public void onPress() {
+-            // don't actually trigger the shutdown if we are running stability
+-            // tests via monkey
+-            if (ActivityManager.isUserAMonkey()) {
+-                return;
+-            }
++            if (ActivityManager.isUserAMonkey()) return;
++
+             mUiEventLogger.log(GlobalActionsEvent.GA_SHUTDOWN_PRESS);
+-            // shutdown by making sure radio and power are handled accordingly.
+-            mWindowManagerFuncs.shutdown();
++            runAfterUnlockIfNeeded(() -> mWindowManagerFuncs.shutdown());
+         }
++
+     }
+ 
+     @VisibleForTesting
+@@ -1034,21 +1043,18 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
+                     : R.string.global_action_restart);
+         }
+ 
+-        @Override
+-        public boolean onLongPress() {
+-            // don't actually trigger the reboot if we are running stability
+-            // tests via monkey
+-            if (ActivityManager.isUserAMonkey()) {
+-                return false;
+-            }
+-            mUiEventLogger.log(GlobalActionsEvent.GA_REBOOT_LONG_PRESS);
+-            if (!mUserManager.hasUserRestriction(UserManager.DISALLOW_SAFE_BOOT)) {
+-                mWindowManagerFuncs.reboot(true, null);
+-                return true;
+-            }
+-            return false;
++    @Override
++    public boolean onLongPress() {
++        if (ActivityManager.isUserAMonkey()) return false;
++
++        mUiEventLogger.log(GlobalActionsEvent.GA_REBOOT_LONG_PRESS);
++        if (mUserManager.hasUserRestriction(UserManager.DISALLOW_SAFE_BOOT)) return false;
++
++        runAfterUnlockIfNeeded(() -> mWindowManagerFuncs.reboot(true, null));
++        return true;
+         }
+ 
++
+         @Override
+         public boolean showDuringKeyguard() {
+             return true;
+@@ -1061,18 +1067,18 @@ public class GlobalActionsDialogLite implements DialogInterface.OnDismissListene
+ 
+         @Override
+         public void onPress() {
+-            // don't actually trigger the reboot if we are running stability
+-            // tests via monkey
+-            if (ActivityManager.isUserAMonkey()) {
+-                return;
+-            }
+-            mUiEventLogger.log(GlobalActionsEvent.GA_REBOOT_PRESS);
+-            if (mDialog != null && shouldShowRestartSubmenu()) {
+-                mDialog.showRestartOptionsMenu();
+-            } else {
+-                mWindowManagerFuncs.reboot(false, null);
+-            }
++        if (ActivityManager.isUserAMonkey()) return;
++
++        mUiEventLogger.log(GlobalActionsEvent.GA_REBOOT_PRESS);
++
++        if (mDialog != null && shouldShowRestartSubmenu()) {
++        // Só abre o submenu (não é ação destrutiva). Você pode deixar livre.
++            mDialog.showRestartOptionsMenu();
++        } else {
++            runAfterUnlockIfNeeded(() -> mWindowManagerFuncs.reboot(false, null));
+         }
++}
++
+     }
+ 
+     private final class RestartSystemAction extends SinglePressAction implements LongPressAction {
+-- 
+2.43.0
+
